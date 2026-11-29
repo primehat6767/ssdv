@@ -1,13 +1,14 @@
 #Requires -Version 5.1
 <#
-Private channel (server & client dalam satu script).
+Private channel: server and client in one script.
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('Server', 'Client')][string]$Mode,
-    [string]$HostName    = '127.0.0.1',
-    [int]$Port           = 5555,
+    [string]$HostName       = '127.0.0.1',
+    [int]$Port              = 5555,
     [string]$Fingerprint,
-    [string]$Name        = $env:USERNAME
+    [string]$Name           = $env:USERNAME,
+    [int]$SessionMinutes    = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,32 +30,34 @@ function Get-ServerCert {
     $cert
 }
 
-function Set-DarkTheme {
+function Set-Theme {
     try {
         [Console]::BackgroundColor = 'Black'
-        [Console]::ForegroundColor = 'Green'
+        [Console]::ForegroundColor = 'Gray'
         Clear-Host
     } catch {}
 }
 
-function Show-Banner {
+function Show-Header {
     param([string]$Role, [string[]]$Info)
-    Set-DarkTheme
-    $Host.UI.RawUI.WindowTitle = "PRIVATE CHANNEL :: $Role"
+    Set-Theme
+    $Host.UI.RawUI.WindowTitle = "Private Channel - $Role"
     Write-Host ''
-    Write-Host '  ::::::::::::::::::::::::::::::::::::::::::::::::' -ForegroundColor DarkGreen
-    Write-Host '        P R I V A T E   C H A N N E L' -ForegroundColor Green
-    Write-Host '  ::::::::::::::::::::::::::::::::::::::::::::::::' -ForegroundColor DarkGreen
-    Write-Host "  role     : $Role" -ForegroundColor DarkGreen
-    Write-Host "  identity : $Name" -ForegroundColor DarkGreen
-    foreach ($line in $Info) { Write-Host "  $line" -ForegroundColor DarkGreen }
-    Write-Host '  enkripsi : TLS 1.2 (self-signed)' -ForegroundColor DarkGreen
-    Write-Host '  ----------------------------------------------' -ForegroundColor DarkGreen
+    Write-Host "Private Channel ($Role)" -ForegroundColor White
+    Write-Host "Identity:   $Name"
+    foreach ($line in $Info) { Write-Host $line }
+    Write-Host "Encryption: TLS 1.2 (self-signed)"
+    Write-Host "Session:    $SessionMinutes minute limit"
     Write-Host ''
 }
 
 function Start-Chat {
     param($Reader, $Writer, [string]$Me, [string]$Peer)
+
+    $deadline  = (Get-Date).AddMinutes($SessionMinutes)
+    $warned    = $false
+    $lastShown = -1
+    $buf       = [Text.StringBuilder]::new()
 
     $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
@@ -66,34 +69,54 @@ function Start-Chat {
     }).AddArgument($Reader).AddArgument($queue)
     [void]$ps.BeginInvoke()
 
-    $buf = [Text.StringBuilder]::new()
-
+    function Get-Remaining {
+        $r = $deadline - (Get-Date)
+        if ($r.TotalSeconds -lt 0) { [TimeSpan]::Zero } else { $r }
+    }
     function Clear-Line {
         Write-Host ("`r" + (' ' * ([Console]::BufferWidth - 1)) + "`r") -NoNewline
     }
+    function Write-Log {
+        param([string]$Text, [ConsoleColor]$Color = 'Gray')
+        Clear-Line
+        Write-Host $Text -ForegroundColor $Color
+    }
     function Redraw-Prompt {
         Clear-Line
-        Write-Host -NoNewline ("[{0}] {1} > " -f (Get-Date -Format 'HH:mm'), $Me) -ForegroundColor Green
-        Write-Host -NoNewline $buf.ToString() -ForegroundColor Green
+        $r = Get-Remaining
+        $script:lastShown = [int][math]::Ceiling($r.TotalSeconds)
+        Write-Host -NoNewline ("[{0:mm\:ss}] {1}> " -f $r, $Me) -ForegroundColor White
+        Write-Host -NoNewline $buf.ToString()
     }
 
-    Write-Host ("[{0}] --- tersambung dengan {1} ---" -f (Get-Date -Format 'HH:mm'), $Peer) -ForegroundColor DarkGray
-    Write-Host "  ketik pesan lalu Enter   |   /quit untuk keluar" -ForegroundColor DarkGray
+    Write-Log ("[{0}] Connected to {1}. Type /quit to exit." -f (Get-Date -Format 'HH:mm'), $Peer) 'DarkGray'
     Redraw-Prompt
 
     try {
         while ($true) {
+            if ((Get-Remaining).TotalSeconds -le 0) {
+                Write-Log ("[{0}] Session time limit of {1} minutes reached." -f (Get-Date -Format 'HH:mm'), $SessionMinutes) 'DarkGray'
+                return
+            }
+
+            if (-not $warned -and (Get-Remaining).TotalSeconds -le 60) {
+                $warned = $true
+                Write-Log '[Notice] One minute remaining.' 'Yellow'
+                Redraw-Prompt
+            }
+
             $msg = $null
             while ($queue.TryDequeue([ref]$msg)) {
                 if ($msg -eq '__DISCONNECTED__') {
-                    Clear-Line
-                    Write-Host ("[{0}] --- {1} memutus koneksi ---" -f (Get-Date -Format 'HH:mm'), $Peer) -ForegroundColor DarkGray
+                    Write-Log ("[{0}] {1} disconnected." -f (Get-Date -Format 'HH:mm'), $Peer) 'DarkGray'
                     return
                 }
-                Clear-Line
-                Write-Host ("[{0}] {1} < {2}" -f (Get-Date -Format 'HH:mm'), $Peer, $msg) -ForegroundColor Red
+                Write-Log ("[{0}] {1}: {2}" -f (Get-Date -Format 'HH:mm'), $Peer, $msg) 'Cyan'
                 Redraw-Prompt
             }
+
+            $shown = [int][math]::Ceiling((Get-Remaining).TotalSeconds)
+            if ($shown -ne $lastShown) { Redraw-Prompt }
 
             if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 40; continue }
 
@@ -102,19 +125,13 @@ function Start-Chat {
                 $text = $buf.ToString().Trim()
                 [void]$buf.Clear()
                 if ($text -eq '/quit') {
-                    Write-Host ''
-                    Write-Host '--- sesi ditutup ---' -ForegroundColor DarkGray
+                    Write-Log '[Session closed.]' 'DarkGray'
                     return
                 }
                 if ($text) {
                     $Writer.WriteLine($text)
-                    Write-Host ''
-                } else {
-                    Clear-Line
+                    Write-Log ("[{0}] {1}: {2}" -f (Get-Date -Format 'HH:mm'), $Me, $text) 'White'
                 }
-                Redraw-Prompt
-                if (-not $text) { continue }
-                Write-Host ''
                 Redraw-Prompt
             }
             elseif ($key.Key -eq [ConsoleKey]::Backspace) {
@@ -130,7 +147,10 @@ function Start-Chat {
         }
     }
     catch {
-        Write-Host ("`n[!] koneksi terputus: {0}" -f $_.Exception.Message) -ForegroundColor DarkRed
+        Write-Log ("[Error] Connection lost: {0}" -f $_.Exception.Message) 'Red'
+    }
+    finally {
+        $ps.Stop(); $rs.Close()
     }
 }
 
@@ -140,8 +160,8 @@ function Invoke-Server {
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, $Port)
     $listener.Start()
-    Show-Banner -Role 'SERVER' -Info @("port     : $Port", "fingerprint: $fp")
-    Write-Host '  menunggu koneksi...' -ForegroundColor DarkGreen
+    Show-Header -Role 'Server' -Info @("Port:       $Port", "Fingerprint: $fp")
+    Write-Host 'Waiting for a client...'
 
     $tcp = $listener.AcceptTcpClient()
     $listener.Stop()
@@ -161,10 +181,10 @@ function Invoke-Server {
 }
 
 function Invoke-Client {
-    if (-not $Fingerprint) { throw 'Client wajib memakai -Fingerprint dari server.' }
+    if (-not $Fingerprint) { throw 'A -Fingerprint from the server is required.' }
     $expected = $Fingerprint.ToLower() -replace '[^0-9a-f]', ''
 
-    Show-Banner -Role 'CLIENT' -Info @("target   : ${HostName}:$Port", 'verifikasi: fingerprint server')
+    Show-Header -Role 'Client' -Info @("Target:     ${HostName}:$Port", 'Verification: server fingerprint')
 
     $tcp = [Net.Sockets.TcpClient]::new()
     $tcp.Connect($HostName, $Port)
