@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('Server', 'Client')][string]$Mode,
     [string]$HostName       = '127.0.0.1',
     [int]$Port              = 5555,
+    [string]$Bind           = '0.0.0.0',
     [string]$Fingerprint,
     [string]$Name           = $env:USERNAME,
     [int]$SessionMinutes    = 10
@@ -216,7 +217,7 @@ function Invoke-Server {
     $cert = Get-ServerCert
     $fp   = Get-Fingerprint $cert.RawData
 
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, $Port)
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($Bind), $Port)
     $listener.Start()
     Show-Header -Role 'Server' -Info @("Port:       $Port", "Fingerprint: $fp")
     Write-Host 'Waiting for a client...'
