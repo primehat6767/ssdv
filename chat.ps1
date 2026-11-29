@@ -1,7 +1,3 @@
-#Requires -Version 5.1
-<#
-Private channel: server and client in one script.
-#>
 param(
     [Parameter(Mandatory)][ValidateSet('Server', 'Client')][string]$Mode,
     [string]$HostName       = '127.0.0.1',
